@@ -1,0 +1,121 @@
+from collections.abc import Iterator
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch) -> Iterator[tuple]:
+    database_url = f"sqlite:///{tmp_path / 'notes_test.db'}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("JWT_SECRET", "notevault-test-only-secret-32-bytes")
+
+    from app.core.security import create_access_token
+    from app.database import Base, get_db
+    from app.main import app
+    from app.models.user import User
+
+    engine = create_engine(database_url)
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record) -> None:
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+
+    with sessions() as db:
+        alice = User(name="Alice", email="alice@example.com", hashed_password="unused")
+        bob = User(name="Bob", email="bob@example.com", hashed_password="unused")
+        db.add_all([alice, bob])
+        db.commit()
+        alice_headers = {"Authorization": f"Bearer {create_access_token(alice.id)}"}
+        bob_headers = {"Authorization": f"Bearer {create_access_token(bob.id)}"}
+
+    def test_db() -> Iterator[Session]:
+        with sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = test_db
+    try:
+        with TestClient(app) as client:
+            yield client, alice_headers, bob_headers, sessions
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def create_note(client: TestClient, headers: dict[str, str]) -> int:
+    response = client.post("/notes", headers=headers, json={"title": "Test note"})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def test_soft_delete_and_restore(api: tuple) -> None:
+    client, alice, _, _ = api
+    note_id = create_note(client, alice)
+    url = f"/notes/{note_id}"
+
+    deleted = client.delete(url, headers=alice)
+    assert deleted.status_code == 204
+    assert deleted.content == b""
+    assert client.get("/notes", headers=alice).json() == []
+    assert client.get(url, headers=alice).status_code == 404
+    assert client.patch(url, headers=alice, json={"title": "Edit"}).status_code == 404
+    assert client.delete(url, headers=alice).status_code == 404
+
+    trash = client.get("/notes/trash", headers=alice)
+    assert trash.status_code == 200
+    assert [note["id"] for note in trash.json()] == [note_id]
+    assert datetime.fromisoformat(trash.json()[0]["deleted_at"])
+
+    restored = client.post(f"{url}/restore", headers=alice)
+    assert restored.status_code == 200
+    assert restored.json()["id"] == note_id
+    assert [note["id"] for note in client.get("/notes", headers=alice).json()] == [note_id]
+    assert client.get("/notes/trash", headers=alice).json() == []
+    assert client.post(f"{url}/restore", headers=alice).status_code == 409
+
+
+def test_permanent_delete_and_ownership(api: tuple) -> None:
+    from app.models.note import Note
+
+    client, alice, bob, sessions = api
+    note_id = create_note(client, alice)
+    url = f"/notes/{note_id}"
+
+    assert client.delete(f"{url}/permanent", headers=alice).status_code == 409
+    assert client.delete(url, headers=alice).status_code == 204
+    assert client.get("/notes/trash", headers=bob).json() == []
+    assert client.get(url, headers=bob).status_code == 404
+    assert client.post(f"{url}/restore", headers=bob).status_code == 404
+    assert client.delete(f"{url}/permanent", headers=bob).status_code == 404
+
+    assert client.delete(f"{url}/permanent", headers=alice).status_code == 204
+    assert client.get("/notes/trash", headers=alice).json() == []
+
+    with sessions() as db:
+        assert db.get(Note, note_id) is None
+
+
+def test_empty_trash_preserves_active_and_other_users_notes(api: tuple) -> None:
+    from app.models.note import Note
+
+    client, alice, bob, sessions = api
+    active_id = create_note(client, alice)
+    trashed_id = create_note(client, alice)
+    bob_id = create_note(client, bob)
+
+    assert client.delete(f"/notes/{trashed_id}", headers=alice).status_code == 204
+    assert client.delete(f"/notes/{bob_id}", headers=bob).status_code == 204
+    assert client.delete("/notes/trash", headers=alice).status_code == 204
+
+    assert client.get("/notes/trash", headers=alice).json() == []
+    assert client.get(f"/notes/{active_id}", headers=alice).status_code == 200
+    assert [note["id"] for note in client.get("/notes/trash", headers=bob).json()] == [bob_id]
+
+    with sessions() as db:
+        assert db.get(Note, trashed_id) is None
