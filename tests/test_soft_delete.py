@@ -3,7 +3,7 @@ from time import sleep
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -241,17 +241,16 @@ def test_empty_trash_preserves_active_and_other_users_notes(
 
     with api.sessions() as db:
         assert db.get(Note, trashed_id) is None
+
+
 def test_trash_is_ordered_by_deletion_time(api: ApiContext) -> None:
     client = api.client
     alice = api.alice_headers
 
-    # Create three notes.
     first_id = create_note(client, alice)
     second_id = create_note(client, alice)
     third_id = create_note(client, alice)
 
-    # Delete them in a different order.
-    # The most recently deleted note should appear first.
     for note_id in [third_id, first_id, second_id]:
         response = client.delete(
             f"/notes/{note_id}",
@@ -264,14 +263,12 @@ def test_trash_is_ordered_by_deletion_time(api: ApiContext) -> None:
 
     assert trash.status_code == 200
 
-    # Expected order: second, first, third.
     assert [note["id"] for note in trash.json()] == [
         second_id,
         first_id,
         third_id,
     ]
 
-    # Verify deletion timestamps are in descending order.
     deleted_at_values = [
         datetime.fromisoformat(note["deleted_at"])
         for note in trash.json()
@@ -281,3 +278,42 @@ def test_trash_is_ordered_by_deletion_time(api: ApiContext) -> None:
         deleted_at_values,
         reverse=True,
     )
+
+
+def test_purge_expired_trash(api: ApiContext) -> None:
+    from app.models.note import Note
+    from app.services.note_service import purge_expired_trash
+
+    old_id = create_note(api.client, api.alice_headers)
+    recent_id = create_note(api.client, api.alice_headers)
+    active_id = create_note(api.client, api.alice_headers)
+
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    with api.sessions() as db:
+        old_note = db.get(Note, old_id)
+        recent_note = db.get(Note, recent_id)
+
+        assert old_note is not None
+        assert recent_note is not None
+
+        old_note.deleted_at = cutoff - timedelta(days=31)
+        recent_note.deleted_at = cutoff - timedelta(days=10)
+
+        db.commit()
+
+    with api.sessions() as db:
+        deleted_count = purge_expired_trash(db)
+
+    assert deleted_count == 1
+
+    with api.sessions() as db:
+        assert db.get(Note, old_id) is None
+
+        recent_note = db.get(Note, recent_id)
+        assert recent_note is not None
+        assert recent_note.deleted_at is not None
+
+        active_note = db.get(Note, active_id)
+        assert active_note is not None
+        assert active_note.deleted_at is None

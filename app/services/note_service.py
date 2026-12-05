@@ -1,5 +1,5 @@
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -210,3 +210,25 @@ def empty_trash(db: Session, user: User) -> None:
         db.delete(note)
 
     db.commit()
+
+
+def purge_expired_trash(db: Session) -> int:
+    """Permanently delete notes that have been in trash for over 30 days."""
+    cutoff = (
+        datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(days=30)
+    )
+
+    statement = select(Note).where(
+        Note.deleted_at.is_not(None),
+        Note.deleted_at < cutoff,
+    )
+
+    expired_notes = db.scalars(statement).all()
+
+    for note in expired_notes:
+        db.delete(note)
+
+    db.commit()
+
+    return len(expired_notes)
