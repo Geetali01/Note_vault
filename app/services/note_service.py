@@ -10,23 +10,20 @@ from app.models.user import User
 from app.schemas import NoteCreate, NoteUpdate
 
 
-def _active_notes_statement(user: User):
-    """Return a query for the user's active notes."""
-    return select(Note).where(
-        Note.user_id == user.id,
-        Note.deleted_at.is_(None),
-    )
-
-
-def get_owned_note(
+def _get_user_note(
     db: Session,
     user: User,
     note_id: int,
+    include_trashed: bool = False,
 ) -> Note:
-    """Retrieve an active note belonging to the user."""
-    statement = _active_notes_statement(user).where(
+    """Retrieve a note belonging to the user."""
+    statement = select(Note).where(
         Note.id == note_id,
+        Note.user_id == user.id,
     )
+
+    if not include_trashed:
+        statement = statement.where(Note.deleted_at.is_(None))
 
     note = db.scalar(statement)
 
@@ -39,11 +36,27 @@ def get_owned_note(
     return note
 
 
+def get_owned_note(
+    db: Session,
+    user: User,
+    note_id: int,
+) -> Note:
+    """Retrieve an active note belonging to the user."""
+    return _get_user_note(db, user, note_id)
+
+
 def list_notes(db: Session, user: User) -> list[Note]:
     """List active notes, keeping pinned notes first."""
-    statement = _active_notes_statement(user).order_by(
-        Note.is_pinned.desc(),
-        Note.updated_at.desc(),
+    statement = (
+        select(Note)
+        .where(
+            Note.user_id == user.id,
+            Note.deleted_at.is_(None),
+        )
+        .order_by(
+            Note.is_pinned.desc(),
+            Note.updated_at.desc(),
+        )
     )
 
     return list(db.scalars(statement).all())
@@ -129,22 +142,12 @@ def restore_note(
     note_id: int,
 ) -> Note:
     """Restore a trashed note."""
-    statement = (
-        select(Note)
-        .where(
-            Note.id == note_id,
-            Note.user_id == user.id,
-        )
-        .with_for_update()
+    note = _get_user_note(
+        db,
+        user,
+        note_id,
+        include_trashed=True,
     )
-
-    note = db.scalar(statement)
-
-    if note is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Note not found",
-        )
 
     if note.deleted_at is None:
         raise HTTPException(
@@ -166,22 +169,12 @@ def permanently_delete_note(
     note_id: int,
 ) -> None:
     """Permanently delete a note only when it is in the trash."""
-    statement = (
-        select(Note)
-        .where(
-            Note.id == note_id,
-            Note.user_id == user.id,
-        )
-        .with_for_update()
+    note = _get_user_note(
+        db,
+        user,
+        note_id,
+        include_trashed=True,
     )
-
-    note = db.scalar(statement)
-
-    if note is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Note not found",
-        )
 
     if note.deleted_at is None:
         raise HTTPException(
@@ -195,13 +188,9 @@ def permanently_delete_note(
 
 def empty_trash(db: Session, user: User) -> None:
     """Permanently delete all trashed notes belonging to the user."""
-    statement = (
-        select(Note)
-        .where(
-            Note.user_id == user.id,
-            Note.deleted_at.is_not(None),
-        )
-        .with_for_update()
+    statement = select(Note).where(
+        Note.user_id == user.id,
+        Note.deleted_at.is_not(None),
     )
 
     trashed_notes = db.scalars(statement).all()

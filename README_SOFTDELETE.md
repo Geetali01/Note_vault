@@ -1,60 +1,43 @@
 # Soft Delete for Notes
 
-## Overview
+## Design Decisions
 
-Implemented soft-delete functionality for the Notes API using FastAPI, SQLAlchemy and Alembic.
+Notes are soft-deleted using a nullable `deleted_at` column. A `NULL` value represents an active note, while a timestamp indicates that the note is in the trash. The column uses MySQL `DATETIME(6)` precision to preserve deletion ordering when multiple notes are deleted close together.
 
-A note is considered active when `deleted_at` is `NULL`. When a note is deleted, the current UTC timestamp is stored in this nullable, indexed column instead of physically removing the database row. The column has no default value, so existing notes remain active.
+The implementation keeps business logic in `note_service.py`, with thin API routes. All note operations enforce user ownership.
 
 ## API Behaviour
 
-| Method | Endpoint | Behaviour |
-|---|---|---|
-| GET | `/notes` | Lists active notes only. |
-| GET | `/notes/{id}` | Retrieves an active note. |
-| PATCH | `/notes/{id}` | Updates an active note. |
-| DELETE | `/notes/{id}` | Moves an active note to Trash. |
-| GET | `/notes/trash` | Lists the user's trashed notes, newest first, including `deleted_at`. |
-| POST | `/notes/{id}/restore` | Restores a trashed note by clearing `deleted_at`. |
-| DELETE | `/notes/{id}/permanent` | Permanently deletes one trashed note. |
-| DELETE | `/notes/trash` | Permanently deletes all trashed notes belonging to the user. |
+- `DELETE /notes/{id}` moves an active note to trash.
+- `GET /notes` and `GET /notes/{id}` return active notes only.
+- `PATCH /notes/{id}` updates active notes only.
+- `GET /notes/trash` lists the user's deleted notes, newest first.
+- `POST /notes/{id}/restore` restores a trashed note.
+- `DELETE /notes/{id}/permanent` permanently deletes a trashed note.
+- `DELETE /notes/trash` permanently empties the user's trash.
 
-## Ownership and Error Handling
+Invalid operations return appropriate `404` or `409` responses.
 
-All note operations are scoped to the authenticated user's ID. Users cannot retrieve, restore or permanently delete another user's notes.
+## Relationship Leakage
 
-- **204:** Successful deletion operations.
-- **404:** Note does not exist, belongs to another user, or is unavailable because it is already deleted.
-- **409:** Restore or permanent deletion is attempted on an active note.
+The `User.notes` and `Tag.notes` ORM relationships can still load soft-deleted notes because SQLAlchemy relationships do not automatically apply the active-note filter. The API avoids exposing these collections directly. Any future endpoint serializing these relationships must explicitly filter using `deleted_at IS NULL`.
 
-`User.notes` and `Tag.notes` relationships can still load trashed rows because SQLAlchemy relationship loading does not automatically apply the active-note filter. The current API does not serialize these collections. Future endpoints exposing them should explicitly filter by ownership and active status.
+## Testing and Migration
 
-## Database Migration
+Tests use isolated temporary SQLite databases with foreign-key enforcement enabled. They cover deletion, filtering, restoration, permanent deletion, ownership, trash ordering, and emptying trash.
 
-The `deleted_at` column and its index are managed through Alembic.
-
-Apply the migration:
-
-```bash
-uv run alembic upgrade head
-```
-
-Rollback the migration:
-
-```bash
-uv run alembic downgrade -1
-```
-
-## Testing
-
-Automated tests are located in `tests/test_soft_delete.py`.
-
-The tests use isolated temporary SQLite databases with foreign-key enforcement enabled, keeping test data separate from the development database.
-
-Run the test suite:
+Run tests:
 
 ```bash
 uv run pytest -v
 ```
 
-The test suite covers soft deletion, active-note filtering, trash listing, restoration, permanent deletion, ownership restrictions and emptying Trash.
+Apply migrations:
+
+```bash
+uv run alembic upgrade head
+```
+
+## Bonus: Automatic Purging
+
+The purge functionality permanently removes notes that have remained in the trash for more than 30 days. Active notes and recently deleted notes are preserved.
