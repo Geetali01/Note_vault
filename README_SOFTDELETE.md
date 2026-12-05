@@ -22,6 +22,8 @@ Invalid operations return appropriate `404` or `409` responses.
 
 The `User.notes` and `Tag.notes` ORM relationships can still load soft-deleted notes because SQLAlchemy relationships do not automatically apply the active-note filter. The API avoids exposing these collections directly. Any future endpoint serializing these relationships must explicitly filter using `deleted_at IS NULL`.
 
+The previous `db.get(Note, note_id)` lookup also bypassed ownership and active-note filtering. Note retrieval now uses ownership-scoped queries, with an explicit option to include trashed notes for restore and permanent-delete operations.
+
 ## Testing and Migration
 
 Tests use isolated temporary SQLite databases with foreign-key enforcement enabled. They cover deletion, filtering, restoration, permanent deletion, ownership, trash ordering, and emptying trash.
@@ -41,3 +43,13 @@ uv run alembic upgrade head
 ## Bonus: Automatic Purging
 
 The purge functionality permanently removes notes that have remained in the trash for more than 30 days. Active notes and recently deleted notes are preserved.
+
+### Running the 30-day purge
+
+Run the purge script from the project root:
+
+```powershell
+uv run python -m scripts.purge_expired_notes
+```
+
+The script permanently deletes notes that have been in the trash for more than 30 days.

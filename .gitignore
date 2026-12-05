@@ -1,11 +1,4 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-a
+
 # Python-generated files
 __pycache__/
 *.py[cod]
@@ -23,7 +16,7 @@ env/
 .env
 .env.*
 
-# Pytest
+# Pytest and coverage
 .pytest_cache/
 .coverage
 htmlcov/
@@ -39,7 +32,3 @@ htmlcov/
 # Operating system files
 .DS_Store
 Thumbs.db
-
-# Virtual environments
-.venv
-.env 
