@@ -1,29 +1,60 @@
 # Soft Delete for Notes
 
-A note is active when `deleted_at` is NULL. Soft deletion stores a UTC
-timestamp in this indexed column. The normal list, detail, and update
-endpoints only query active notes owned by the signed-in user.
+## Overview
 
-| Endpoint | Behavior |
-| --- | --- |
-| DELETE /notes/{id} | Moves an active note to Trash. |
-| GET /notes/trash | Lists the caller's trashed notes newest first, with `deleted_at`. |
-| POST /notes/{id}/restore | Clears `deleted_at` and returns the restored note. |
-| DELETE /notes/{id}/permanent | Permanently removes one trashed note. |
-| DELETE /notes/trash | Permanently removes all trashed notes owned by the caller. |
+Implemented soft-delete functionality for the Notes API using FastAPI, SQLAlchemy and Alembic.
 
-Restore and permanent delete return 409 for an active note and 404 for a
-missing note or a note owned by another user. The fixed `/trash` routes
-are registered before the routes that take a note ID.
+A note is considered active when `deleted_at` is `NULL`. When a note is deleted, the current UTC timestamp is stored in this nullable, indexed column instead of physically removing the database row. The column has no default value, so existing notes remain active.
 
-`User.notes` and `Tag.notes` can load trashed rows. The current API does
-not serialize those collections. Future endpoints that expose those
-collections should apply the owner and active-note filters.
+## API Behaviour
 
-## Verification
+| Method | Endpoint | Behaviour |
+|---|---|---|
+| GET | `/notes` | Lists active notes only. |
+| GET | `/notes/{id}` | Retrieves an active note. |
+| PATCH | `/notes/{id}` | Updates an active note. |
+| DELETE | `/notes/{id}` | Moves an active note to Trash. |
+| GET | `/notes/trash` | Lists the user's trashed notes, newest first, including `deleted_at`. |
+| POST | `/notes/{id}/restore` | Restores a trashed note by clearing `deleted_at`. |
+| DELETE | `/notes/{id}/permanent` | Permanently deletes one trashed note. |
+| DELETE | `/notes/trash` | Permanently deletes all trashed notes belonging to the user. |
 
-- Applied, rolled back, and reapplied Alembic revision `d9536838b67b`
-  on the separate MySQL database `notes_migration_test`.
-- Confirmed the nullable column and its index after reapplying the migration.
-- Ran `uv run --with pytest python -m pytest -q tests/test_soft_delete.py`.
-  All three tests passed using isolated SQLite databases.
+## Ownership and Error Handling
+
+All note operations are scoped to the authenticated user's ID. Users cannot retrieve, restore or permanently delete another user's notes.
+
+- **204:** Successful deletion operations.
+- **404:** Note does not exist, belongs to another user, or is unavailable because it is already deleted.
+- **409:** Restore or permanent deletion is attempted on an active note.
+
+`User.notes` and `Tag.notes` relationships can still load trashed rows because SQLAlchemy relationship loading does not automatically apply the active-note filter. The current API does not serialize these collections. Future endpoints exposing them should explicitly filter by ownership and active status.
+
+## Database Migration
+
+The `deleted_at` column and its index are managed through Alembic.
+
+Apply the migration:
+
+```bash
+uv run alembic upgrade head
+```
+
+Rollback the migration:
+
+```bash
+uv run alembic downgrade -1
+```
+
+## Testing
+
+Automated tests are located in `tests/test_soft_delete.py`.
+
+The tests use isolated temporary SQLite databases with foreign-key enforcement enabled, keeping test data separate from the development database.
+
+Run the test suite:
+
+```bash
+uv run pytest -v
+```
+
+The test suite covers soft deletion, active-note filtering, trash listing, restoration, permanent deletion, ownership restrictions and emptying Trash.
