@@ -1,4 +1,5 @@
 
+from time import sleep
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -240,3 +241,43 @@ def test_empty_trash_preserves_active_and_other_users_notes(
 
     with api.sessions() as db:
         assert db.get(Note, trashed_id) is None
+def test_trash_is_ordered_by_deletion_time(api: ApiContext) -> None:
+    client = api.client
+    alice = api.alice_headers
+
+    # Create three notes.
+    first_id = create_note(client, alice)
+    second_id = create_note(client, alice)
+    third_id = create_note(client, alice)
+
+    # Delete them in a different order.
+    # The most recently deleted note should appear first.
+    for note_id in [third_id, first_id, second_id]:
+        response = client.delete(
+            f"/notes/{note_id}",
+            headers=alice,
+        )
+        assert response.status_code == 204
+        sleep(0.01)
+
+    trash = client.get("/notes/trash", headers=alice)
+
+    assert trash.status_code == 200
+
+    # Expected order: second, first, third.
+    assert [note["id"] for note in trash.json()] == [
+        second_id,
+        first_id,
+        third_id,
+    ]
+
+    # Verify deletion timestamps are in descending order.
+    deleted_at_values = [
+        datetime.fromisoformat(note["deleted_at"])
+        for note in trash.json()
+    ]
+
+    assert deleted_at_values == sorted(
+        deleted_at_values,
+        reverse=True,
+    )
